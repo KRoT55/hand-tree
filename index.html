@@ -1,0 +1,591 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Hand Tree — a particle Christmas tree you control with your hands</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: #05060a; overflow: hidden; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; color: #e8e6df; }
+  #scene { position: fixed; inset: 0; display: block; }
+
+  #cam {
+    position: fixed; left: 20px; bottom: 20px; width: 260px; aspect-ratio: 4 / 3;
+    border-radius: 14px; overflow: hidden; border: 1px solid rgba(255,255,255,.12);
+    background: #000; opacity: 0; transition: opacity .4s; box-shadow: 0 10px 40px rgba(0,0,0,.5);
+  }
+  #cam.on { opacity: 1; }
+  #cam video, #cam canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); }
+
+  #hud {
+    position: fixed; top: 20px; left: 20px; max-width: 300px;
+    background: rgba(10,12,18,.55); backdrop-filter: blur(10px);
+    border: 1px solid rgba(255,255,255,.08); border-radius: 14px; padding: 14px 16px; font-size: 13px; line-height: 1.55;
+  }
+  #hud h1 { font-size: 15px; font-weight: 600; letter-spacing: .02em; margin-bottom: 6px; }
+  #hud ul { list-style: none; color: #b9b6ad; }
+  #hud li span { display: inline-block; width: 22px; }
+  #gesture { margin-top: 10px; font-size: 14px; color: #ffd58a; min-height: 20px; }
+
+  #start {
+    position: fixed; inset: 0; display: grid; place-items: center; background: rgba(5,6,10,.7); backdrop-filter: blur(4px); z-index: 10;
+  }
+  #start .box { text-align: center; }
+  #start h2 { font-size: 28px; font-weight: 600; margin-bottom: 10px; }
+  #start p { color: #a9a69d; margin-bottom: 22px; font-size: 14px; }
+  #start button {
+    font: inherit; font-size: 15px; padding: 12px 22px; margin: 0 6px; border-radius: 999px; cursor: pointer;
+    border: 1px solid rgba(255,255,255,.18); background: transparent; color: #e8e6df; transition: background .2s;
+  }
+  #start button.primary { background: #e8e6df; color: #05060a; border-color: #e8e6df; }
+  #start button:hover { background: rgba(255,255,255,.12); }
+  #start button.primary:hover { background: #fff; }
+  #status { margin-top: 14px; font-size: 13px; color: #ff9b8a; min-height: 18px; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<canvas id="scene"></canvas>
+
+<div id="cam"><video id="video" playsinline muted></video><canvas id="overlay"></canvas></div>
+
+<div id="hud">
+  <h1>Hand Tree</h1>
+  <ul>
+    <li><span>✋</span>open palm — build the tree</li>
+    <li><span>✊</span>fist — scatter it</li>
+    <li><span>🤏</span>pinch — new light colors</li>
+    <li><span>↔</span>hand left/right — rotate</li>
+    <li><span>🙌</span>two hands — zoom</li>
+  </ul>
+  <div id="gesture"></div>
+</div>
+
+<div id="start">
+  <div class="box">
+    <h2>🎄 Hand Tree</h2>
+    <p>Control the tree with your hands via webcam. Video never leaves your browser.</p>
+    <button class="primary" id="btnCam">Enable camera</button>
+    <button id="btnNoCam">No camera</button>
+    <div id="status"></div>
+  </div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+// ---------- Scene ----------
+const canvas = document.getElementById('scene');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+// render at 1.5x minimum even on a regular monitor so points stay crisp
+const DPR = Math.min(Math.max(window.devicePixelRatio, 1.5), 2);
+renderer.setPixelRatio(DPR);
+renderer.setSize(innerWidth, innerHeight);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(45, innerWidth / innerHeight, 0.1, 100);
+camera.position.set(0, 0.6, 13);
+camera.lookAt(0, -0.2, 0);
+
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+// high threshold: only bright lights and the star glow, needles stay crisp
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.7, 0.2, 0.55);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+const group = new THREE.Group();
+scene.add(group);
+
+// ---------- Light palettes ----------
+const PALETTES = [
+  ['#ff3b5c', '#ffd166', '#4cc9f0', '#f72585', '#ffffff'],
+  ['#ffd166', '#ffb703', '#fff3c4', '#ffe08a', '#ffffff'],
+  ['#4cc9f0', '#7b61ff', '#c77dff', '#90e0ef', '#ffffff'],
+  ['#ff4d4d', '#ffffff', '#ff8fa3', '#ffd6dc', '#ff0a54'],
+  ['#80ffdb', '#ff70a6', '#ffd670', '#70d6ff', '#e9ff70'],
+];
+let paletteIdx = 0;
+const pick = (arr) => arr[(Math.random() * arr.length) | 0];
+
+// ---------- Particle generation ----------
+const H = 6.2;          // tree height
+const R = 2.6;          // base radius
+const BASE_Y = -H / 2 - 0.2;
+
+const targets = [], scatters = [], colors = [], sizes = [], rands = [], brights = [];
+const lightIdx = [];    // indices of light particles (recolored on pinch)
+const c = new THREE.Color();
+
+function randInSphere(r) {
+  const u = Math.random(), v = Math.random();
+  const th = u * Math.PI * 2, ph = Math.acos(2 * v - 1);
+  const rr = r * Math.cbrt(Math.random());
+  return [rr * Math.sin(ph) * Math.cos(th), rr * Math.sin(ph) * Math.sin(th) * 0.7, rr * Math.cos(ph)];
+}
+function push(t, col, size, isLight = false) {
+  targets.push(...t);
+  scatters.push(...randInSphere(9));
+  colors.push(col.r, col.g, col.b);
+  sizes.push(size);
+  rands.push(Math.random());
+  brights.push(isLight ? 1 : 0);
+  if (isLight) lightIdx.push(sizes.length - 1);
+}
+
+// Needles: tiers, spiral layout
+const greens = ['#1f8f4e', '#2fbf71', '#148a5a', '#5be39a', '#0f6b3f'];
+for (let i = 0; i < 16000; i++) {
+  const t = Math.pow(Math.random(), 0.85);                // 0 bottom, 1 top
+  const tier = 1 - ((t * 6) % 1);                          // jagged tier silhouette
+  // almost all particles on the surface, no mush inside the cone
+  const rad = (1 - t) * R * (0.62 + 0.38 * tier) * (0.93 + 0.07 * Math.random());
+  const a = t * 40 + Math.random() * Math.PI * 2;
+  const y = BASE_Y + 0.2 + t * H;
+  c.set(pick(greens)).multiplyScalar(0.45 + Math.random() * 0.35);
+  push([Math.cos(a) * rad, y, Math.sin(a) * rad], c, 0.028 + Math.random() * 0.022);
+}
+
+// Garland: spiral along the surface
+const pal = PALETTES[paletteIdx];
+for (let i = 0; i < 900; i++) {
+  const t = i / 900;
+  const rad = (1 - t) * R * 0.98 + 0.05;
+  const a = t * Math.PI * 2 * 7;
+  const y = BASE_Y + 0.2 + t * H * 0.95;
+  c.set(pick(pal));
+  push([Math.cos(a) * rad, y, Math.sin(a) * rad], c, 0.06 + Math.random() * 0.03, true);
+}
+
+// Ornaments: large points on the surface
+for (let i = 0; i < 160; i++) {
+  const t = Math.random() * 0.9;
+  const rad = (1 - t) * R * 0.95;
+  const a = Math.random() * Math.PI * 2;
+  const y = BASE_Y + 0.2 + t * H;
+  c.set(pick(pal));
+  push([Math.cos(a) * rad, y, Math.sin(a) * rad], c, 0.13 + Math.random() * 0.07, true);
+}
+
+// Star on top (5 points)
+const topY = BASE_Y + 0.2 + H + 0.25;
+for (let i = 0; i < 450; i++) {
+  const ang = Math.random() * Math.PI * 2;
+  const k = (ang / (Math.PI * 2)) * 10;
+  const f = Math.abs((k % 2) - 1);                        // 0 on the tips, 1 in the notches
+  const rOuter = 0.5, rInner = 0.2;
+  const rr = (rInner + (rOuter - rInner) * (1 - f)) * Math.sqrt(Math.random());
+  c.set('#ffd98a').multiplyScalar(0.5 + Math.random() * 0.4);
+  push([Math.sin(ang) * rr, topY + Math.cos(ang) * rr, (Math.random() - 0.5) * 0.08], c, 0.035 + Math.random() * 0.02);
+}
+
+// Base rings
+for (let ring = 0; ring < 5; ring++) {
+  const rr = 2.4 + ring * 0.55;
+  const n = 500 + ring * 120;
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2;
+    const jitter = (Math.random() - 0.5) * 0.06;
+    c.set(ring % 2 ? '#c9a25b' : '#f2d28b').multiplyScalar(0.35 + Math.random() * 0.4);
+    push([Math.cos(a) * (rr + jitter), BASE_Y, Math.sin(a) * (rr + jitter)], c, 0.025 + Math.random() * 0.015);
+  }
+}
+
+const geo = new THREE.BufferGeometry();
+geo.setAttribute('position', new THREE.Float32BufferAttribute(targets, 3)); // for the bounding sphere
+geo.setAttribute('aTarget', new THREE.Float32BufferAttribute(targets, 3));
+geo.setAttribute('aScatter', new THREE.Float32BufferAttribute(scatters, 3));
+geo.setAttribute('aColor', new THREE.Float32BufferAttribute(colors, 3));
+geo.setAttribute('aSize', new THREE.Float32BufferAttribute(sizes, 1));
+geo.setAttribute('aRand', new THREE.Float32BufferAttribute(rands, 1));
+geo.setAttribute('aBright', new THREE.Float32BufferAttribute(brights, 1));
+
+const uniforms = {
+  uTime: { value: 0 },
+  uAssemble: { value: 0 },
+  uPixelRatio: { value: DPR },
+  uSparkle: { value: 0.4 },
+};
+
+const mat = new THREE.ShaderMaterial({
+  uniforms,
+  transparent: true,
+  depthWrite: false,
+  blending: THREE.AdditiveBlending,
+  vertexShader: /* glsl */`
+    uniform float uTime, uAssemble, uPixelRatio, uSparkle;
+    attribute vec3 aTarget, aScatter, aColor;
+    attribute float aSize, aRand, aBright;
+    varying vec3 vColor;
+    varying float vAlpha;
+    varying float vBright;
+    void main() {
+      vBright = aBright;
+      float d = aRand * 0.45;
+      float k = smoothstep(d, d + 0.55, uAssemble);
+      vec3 drift = vec3(sin(uTime * 0.3 + aRand * 20.0), cos(uTime * 0.25 + aRand * 13.0), sin(uTime * 0.2 + aRand * 7.0)) * 0.35;
+      vec3 p = mix(aScatter + drift, aTarget, k);
+      float sw = (1.0 - k) * k * 5.0 * (aRand - 0.5);   // swirl while assembling
+      float cs = cos(sw), sn = sin(sw);
+      p.xz = mat2(cs, -sn, sn, cs) * p.xz;
+      vec4 mv = modelViewMatrix * vec4(p, 1.0);
+      float tw = 0.5 + 0.5 * sin(uTime * (2.0 + aRand * 3.0) + aRand * 60.0);
+      float twAmt = mix(0.15, 1.0, aBright);             // needles barely twinkle, lights twinkle a lot
+      gl_PointSize = max(1.5, aSize * uPixelRatio * (1.0 + uSparkle * twAmt * (tw - 0.5)) * (520.0 / -mv.z));
+      gl_Position = projectionMatrix * mv;
+      vColor = aColor;
+      vAlpha = mix(1.0, 0.45 + 0.55 * tw, twAmt);
+    }`,
+  fragmentShader: /* glsl */`
+    varying vec3 vColor;
+    varying float vAlpha;
+    varying float vBright;
+    void main() {
+      float d = length(gl_PointCoord - 0.5);
+      if (d > 0.5) discard;
+      // crisp antialiased core + soft halo for lights only
+      float aa = fwidth(d);
+      float core = 1.0 - smoothstep(0.32 - aa, 0.32 + aa, d);
+      float halo = (1.0 - smoothstep(0.0, 0.5, d)) * 0.35 * vBright;
+      float a = max(core, halo);
+      vec3 col = vColor * mix(0.9, 2.2, vBright) * (core > 0.0 ? 1.0 : 0.8);
+      gl_FragColor = vec4(col, a * vAlpha);
+    }`,
+});
+const tree = new THREE.Points(geo, mat);
+tree.frustumCulled = false;
+group.add(tree);
+
+// ---------- Background ----------
+const bgUniforms = { uTime: uniforms.uTime, uRes: { value: new THREE.Vector2(innerWidth, innerHeight) }, uGlow: { value: 0 } };
+
+// Sky: gradient + aurora + warm glow behind the tree + vignette
+{
+  const m = new THREE.ShaderMaterial({
+    uniforms: bgUniforms,
+    depthWrite: false,
+    depthTest: false,
+    vertexShader: /* glsl */`
+      varying vec2 vUv;
+      void main() { vUv = uv; gl_Position = vec4(position.xy, 0.9999, 1.0); }`,
+    fragmentShader: /* glsl */`
+      uniform float uTime, uGlow;
+      uniform vec2 uRes;
+      varying vec2 vUv;
+      float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float noise(vec2 p) {
+        vec2 i = floor(p), f = fract(p); vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(mix(hash(i), hash(i + vec2(1, 0)), u.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), u.x), u.y);
+      }
+      float fbm(vec2 p) { float v = 0.0, a = 0.5; for (int i = 0; i < 5; i++) { v += a * noise(p); p *= 2.03; a *= 0.5; } return v; }
+      void main() {
+        vec2 uv = vUv;
+        float asp = uRes.x / uRes.y;
+        vec2 p = vec2((uv.x - 0.5) * asp, uv.y);
+        // night sky: deep blue at the top to violet haze at the horizon
+        vec3 col = mix(vec3(0.045, 0.03, 0.09), vec3(0.01, 0.02, 0.06), smoothstep(0.1, 1.0, uv.y));
+        // aurora: two curtain bands
+        float t = uTime * 0.05;
+        for (int i = 0; i < 2; i++) {
+          float fi = float(i);
+          float wave = 0.13 * sin(p.x * 1.2 + t * 3.0 + fi * 2.1) + 0.1 * (fbm(vec2(p.x * 1.4 + t + fi * 5.0, t * 0.7)) - 0.5);
+          float band = p.y - (0.74 + 0.09 * fi) - wave;
+          float curtain = exp(-band * band * (fi > 0.5 ? 90.0 : 55.0));
+          float tail = smoothstep(0.0, -0.25, band) * exp(band * 6.0);     // rays hanging down from the band
+          float rays = fbm(vec2(p.x * 7.0 + t * 2.0 + fi * 3.0, p.y * 0.6 - t));
+          float a = (curtain + tail * 0.6) * (0.35 + 0.9 * rays);
+          vec3 green = vec3(0.12, 0.95, 0.6), violet = vec3(0.55, 0.3, 1.0);
+          vec3 ac = mix(green, violet, clamp(0.5 + 0.5 * sin(p.x * 0.9 + t * 2.0 + fi * 2.5) + band * 2.0, 0.0, 1.0));
+          col += ac * a * (0.32 - fi * 0.1);
+        }
+        // warm glow behind the tree (stronger when assembled)
+        float g = exp(-length(vec2(p.x * 1.1, (uv.y - 0.42) * 1.4)) * 3.2);
+        col += vec3(1.0, 0.55, 0.25) * g * (0.05 + 0.09 * uGlow);
+        // horizon haze
+        col += vec3(0.25, 0.25, 0.5) * exp(-abs(uv.y - 0.2) * 9.0) * 0.12;
+        // vignette
+        col *= 1.0 - 0.6 * pow(length((uv - 0.5) * vec2(1.0, 1.15)) * 1.3, 2.2);
+        // dithering against gradient banding
+        col += (hash(uv * uRes + fract(uTime)) - 0.5) / 255.0;
+        // colors are authored in sRGB; convert to linear or OutputPass washes them out
+        gl_FragColor = vec4(pow(max(col, 0.0), vec3(2.2)), 1.0);
+      }`,
+  });
+  const sky = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), m);
+  sky.frustumCulled = false;
+  sky.renderOrder = -10;
+  scene.add(sky);
+}
+
+// Shared material for stars and snow (soft twinkling points)
+function makeSoftPoints(count, gen, opts = {}) {
+  const pos = new Float32Array(count * 3), col = new Float32Array(count * 3), sz = new Float32Array(count), rnd = new Float32Array(count);
+  for (let i = 0; i < count; i++) {
+    const o = gen(i);
+    pos.set(o.p, i * 3); col.set(o.c, i * 3); sz[i] = o.s; rnd[i] = Math.random();
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setAttribute('aColor', new THREE.BufferAttribute(col, 3));
+  g.setAttribute('aSize', new THREE.BufferAttribute(sz, 1));
+  g.setAttribute('aRand', new THREE.BufferAttribute(rnd, 1));
+  const m = new THREE.ShaderMaterial({
+    uniforms: { uTime: uniforms.uTime, uPixelRatio: uniforms.uPixelRatio, uFall: { value: opts.fall ? 1 : 0 } },
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: /* glsl */`
+      uniform float uTime, uPixelRatio, uFall;
+      attribute vec3 aColor; attribute float aSize, aRand;
+      varying vec3 vColor; varying float vAlpha;
+      void main() {
+        vec3 p = position;
+        if (uFall > 0.5) {
+          // snow: falls, sways, wraps back to the top
+          float speed = 0.35 + aRand * 0.5;
+          p.y = mod(p.y - uTime * speed + 9.0, 18.0) - 9.0;
+          p.x += sin(uTime * (0.4 + aRand) + aRand * 30.0) * 0.4;
+          p.z += cos(uTime * (0.3 + aRand * 0.7) + aRand * 17.0) * 0.3;
+        }
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        float tw = 0.5 + 0.5 * sin(uTime * (0.8 + aRand * 2.5) + aRand * 80.0);
+        gl_PointSize = max(1.0, aSize * uPixelRatio * (300.0 / -mv.z));
+        gl_Position = projectionMatrix * mv;
+        vColor = aColor;
+        vAlpha = uFall > 0.5 ? 0.75 : (0.25 + 0.75 * tw);
+      }`,
+    fragmentShader: /* glsl */`
+      varying vec3 vColor; varying float vAlpha;
+      void main() {
+        float d = length(gl_PointCoord - 0.5);
+        if (d > 0.5) discard;
+        float a = pow(1.0 - d * 2.0, 2.0);
+        gl_FragColor = vec4(vColor, a * vAlpha);
+      }`,
+  });
+  const pts = new THREE.Points(g, m);
+  pts.frustumCulled = false;
+  return pts;
+}
+
+// Stars: tinted, twinkling; a few bright ones get bloom
+const stars = makeSoftPoints(3500, () => {
+  const r = 35 + Math.random() * 25, th = Math.random() * Math.PI * 2, ph = Math.acos(Math.random() * 1.6 - 0.6);
+  const tint = pick([[0.75, 0.82, 1.0], [1.0, 0.92, 0.8], [0.85, 0.85, 1.0], [1.0, 1.0, 1.0]]);
+  const bright = Math.random() < 0.04;
+  const k = bright ? 1.6 : 0.35 + Math.random() * 0.4;
+  return { p: [r * Math.sin(ph) * Math.cos(th), r * Math.cos(ph), r * Math.sin(ph) * Math.sin(th)], c: tint.map((v) => v * k), s: bright ? 0.45 : 0.12 + Math.random() * 0.15 };
+});
+scene.add(stars);
+
+// Snow: falls in front of and behind the tree
+const snow = makeSoftPoints(3000, () => {
+  const z = -12 + Math.random() * 22;
+  return { p: [(Math.random() - 0.5) * 34, Math.random() * 18 - 9, z], c: [0.55, 0.6, 0.7].map((v) => v * (0.5 + Math.random() * 0.5)), s: 0.05 + Math.random() * 0.09 };
+}, { fall: true });
+scene.add(snow);
+
+// Snowy ground around the tree (rotates with it)
+const ground = makeSoftPoints(6000, () => {
+  const r = 3.2 + Math.pow(Math.random(), 0.7) * 9, a = Math.random() * Math.PI * 2;
+  const fade = 1 - (r - 3.2) / 9;
+  const k = (0.12 + Math.random() * 0.25) * (0.3 + 0.7 * fade);
+  return { p: [Math.cos(a) * r, BASE_Y - 0.08 - Math.random() * 0.12, Math.sin(a) * r], c: [0.75 * k, 0.85 * k, 1.0 * k], s: 0.05 + Math.random() * 0.06 };
+});
+group.add(ground);
+
+// Switch light palette
+function nextPalette() {
+  paletteIdx = (paletteIdx + 1) % PALETTES.length;
+  const p = PALETTES[paletteIdx];
+  const attr = geo.getAttribute('aColor');
+  for (const i of lightIdx) { c.set(pick(p)); attr.setXYZ(i, c.r, c.g, c.b); }
+  attr.needsUpdate = true;
+  sparkleBoost = 1.6;
+}
+
+// ---------- Control state ----------
+let assembleTarget = 1;
+let rotVel = 0.004, rotVelTarget = 0.004;
+let tiltTarget = 0;
+let zoomTarget = 13;
+let sparkleBoost = 0;
+let handsActive = false;
+
+// Mouse/keyboard (no-camera mode and fallback)
+let dragging = false, lastX = 0;
+canvas.addEventListener('pointerdown', (e) => { dragging = true; lastX = e.clientX; });
+addEventListener('pointerup', () => { dragging = false; });
+addEventListener('pointermove', (e) => {
+  if (!dragging) return;
+  group.rotation.y += (e.clientX - lastX) * 0.006;
+  lastX = e.clientX;
+});
+addEventListener('wheel', (e) => { zoomTarget = THREE.MathUtils.clamp(zoomTarget + e.deltaY * 0.01, 7, 20); });
+addEventListener('keydown', (e) => {
+  if (e.code === 'Space') { assembleTarget = assembleTarget > 0.5 ? 0 : 1; e.preventDefault(); }
+  if (e.code === 'KeyC') nextPalette();
+});
+
+// ---------- Hand tracking (MediaPipe) ----------
+const video = document.getElementById('video');
+const overlay = document.getElementById('overlay');
+const octx = overlay.getContext('2d');
+const gestureEl = document.getElementById('gesture');
+const statusEl = document.getElementById('status');
+let landmarker = null;
+let lastVideoTime = -1;
+let wasPinching = false;
+
+const HAND_CONNECTIONS = [
+  [0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
+  [9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17],
+];
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, (a.z || 0) - (b.z || 0));
+
+function analyzeHand(lm) {
+  const wrist = lm[0];
+  const size = dist(lm[0], lm[9]) || 1e-6;
+  let extended = 0;
+  for (const [tip, pip] of [[8,6],[12,10],[16,14],[20,18]]) {
+    if (dist(wrist, lm[tip]) > dist(wrist, lm[pip]) * 1.15) extended++;
+  }
+  const pinch = dist(lm[4], lm[8]) / size < 0.35;
+  const cx = (lm[0].x + lm[9].x) / 2, cy = (lm[0].y + lm[9].y) / 2;
+  return { open: extended >= 4 && !pinch, fist: extended === 0, pinch, x: 1 - cx, y: cy }; // mirror x
+}
+
+function drawHands(hands) {
+  overlay.width = video.videoWidth; overlay.height = video.videoHeight;
+  const w = overlay.width, h = overlay.height;
+  octx.clearRect(0, 0, w, h);
+  for (const lm of hands) {
+    octx.strokeStyle = 'rgba(255,255,255,.85)';
+    octx.lineWidth = Math.max(2, w / 220);
+    octx.beginPath();
+    for (const [a, b] of HAND_CONNECTIONS) { octx.moveTo(lm[a].x * w, lm[a].y * h); octx.lineTo(lm[b].x * w, lm[b].y * h); }
+    octx.stroke();
+    octx.fillStyle = '#ff6b8b';
+    for (const p of lm) { octx.beginPath(); octx.arc(p.x * w, p.y * h, Math.max(3, w / 140), 0, Math.PI * 2); octx.fill(); }
+  }
+}
+
+function processHands() {
+  if (!landmarker || video.readyState < 2 || video.currentTime === lastVideoTime) return;
+  lastVideoTime = video.currentTime;
+  const res = landmarker.detectForVideo(video, performance.now());
+  const hands = res.landmarks || [];
+  drawHands(hands);
+  handsActive = hands.length > 0;
+  if (!handsActive) { gestureEl.textContent = 'Show your hand to the camera'; rotVelTarget = 0.004; tiltTarget = 0; wasPinching = false; return; }
+
+  const info = hands.map(analyzeHand);
+  const main = info[0];
+  const labels = [];
+
+  if (info.some((h) => h.fist)) { assembleTarget = 0; labels.push('✊ scattering'); }
+  else if (info.some((h) => h.open)) { assembleTarget = 1; labels.push('✋ building'); }
+
+  const pinching = info.some((h) => h.pinch);
+  if (pinching && !wasPinching) nextPalette();
+  if (pinching) labels.push('🤏 lights');
+  wasPinching = pinching;
+
+  if (info.length === 2) {
+    const spread = Math.abs(info[0].x - info[1].x);           // 0..1
+    zoomTarget = THREE.MathUtils.clamp(20 - spread * 18, 7, 20);
+    rotVelTarget = 0.004;
+    labels.push('🙌 zoom');
+  } else {
+    const dx = main.x - 0.5;
+    rotVelTarget = Math.abs(dx) < 0.08 ? 0 : dx * 0.09;
+    tiltTarget = (main.y - 0.5) * 0.5;
+    if (Math.abs(dx) >= 0.08) labels.push(dx > 0 ? '↻ rotating' : '↺ rotating');
+  }
+  gestureEl.textContent = labels.join('  ·  ') || '…';
+}
+
+async function startCamera() {
+  statusEl.textContent = 'Loading hand model…';
+  try {
+    const { FilesetResolver, HandLandmarker } = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
+    const fileset = await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+    const opts = (delegate) => ({
+      baseOptions: {
+        modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
+        delegate,
+      },
+      runningMode: 'VIDEO',
+      numHands: 2,
+    });
+    try { landmarker = await HandLandmarker.createFromOptions(fileset, opts('GPU')); }
+    catch { landmarker = await HandLandmarker.createFromOptions(fileset, opts('CPU')); }
+
+    statusEl.textContent = 'Requesting camera access…';
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480, facingMode: 'user' }, audio: false });
+    video.srcObject = stream;
+    await video.play();
+    document.getElementById('cam').classList.add('on');
+    document.getElementById('start').remove();
+    assembleTarget = 0;                       // start scattered: build it with an open palm
+    gestureEl.textContent = 'Show an open palm ✋';
+  } catch (err) {
+    console.error(err);
+    const insecure = !window.isSecureContext;
+    statusEl.textContent = insecure
+      ? 'Camera needs https or localhost. Run: python -m http.server'
+      : 'Failed: ' + (err.message || err.name);
+  }
+}
+
+document.getElementById('btnCam').onclick = startCamera;
+document.getElementById('btnNoCam').onclick = () => {
+  document.getElementById('start').remove();
+  document.querySelector('#hud ul').innerHTML =
+    '<li><span>␣</span>space — build / scatter</li><li><span>C</span>new light colors</li><li><span>🖱</span>drag — rotate, wheel — zoom</li>';
+};
+
+// ---------- Loop ----------
+const clock = new THREE.Clock();
+function loop() {
+  requestAnimationFrame(loop);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  uniforms.uTime.value += dt;
+
+  processHands();
+
+  uniforms.uAssemble.value += (assembleTarget - uniforms.uAssemble.value) * Math.min(1, dt * 1.6);
+  sparkleBoost *= Math.pow(0.1, dt);
+  bgUniforms.uGlow.value = uniforms.uAssemble.value;
+  stars.rotation.y += 0.0002;
+  uniforms.uSparkle.value = 0.4 + sparkleBoost;
+  bloom.strength = 0.55 + 0.25 * uniforms.uAssemble.value + sparkleBoost * 0.4;
+
+  rotVel += (rotVelTarget - rotVel) * Math.min(1, dt * 3);
+  if (!dragging) group.rotation.y += rotVel;
+  group.rotation.x += (tiltTarget - group.rotation.x) * Math.min(1, dt * 3);
+  camera.position.z += (zoomTarget - camera.position.z) * Math.min(1, dt * 3);
+
+  composer.render();
+}
+loop();
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight);
+  bgUniforms.uRes.value.set(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
