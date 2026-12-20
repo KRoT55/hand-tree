@@ -41,6 +41,13 @@
   #start button:hover { background: rgba(255,255,255,.12); }
   #start button.primary:hover { background: #fff; }
   #status { margin-top: 14px; font-size: 13px; color: #ff9b8a; min-height: 18px; }
+
+  #credit {
+    position: fixed; right: 16px; bottom: 16px; z-index: 11;
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 12px; opacity: 0.6; color: #5fae7a; text-decoration: none;
+  }
+  #credit:hover { opacity: 0.9; }
 </style>
 <script type="importmap">
 {
@@ -77,6 +84,8 @@
     <div id="status"></div>
   </div>
 </div>
+
+<a id="credit" href="https://github.com/KRoT55" target="_blank" rel="noopener">made by KRoT55 · github.com/KRoT55</a>
 
 <script type="module">
 import * as THREE from 'three';
